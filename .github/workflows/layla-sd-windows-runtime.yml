@@ -66,6 +66,10 @@ jobs:
           git -C $env:SD_ROOT submodule update --init --depth 1 @modules
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # unzip first: the ccache action unpacks its download with it, and the runner has none.
+      - name: Install Ninja and unzip
+        run: choco install ninja unzip -y --no-progress
+
       - name: ccache
         if: env.USE_CCACHE == 'true'
         uses: ggml-org/ccache-action@v1.2.24
@@ -74,9 +78,6 @@ jobs:
           variant: ccache
           max-size: 2G
           evict-old-files: job
-
-      - name: Install Ninja
-        run: choco install ninja -y --no-progress
 
       - name: Install CUDA
         if: startsWith(matrix.backend, 'cuda')
