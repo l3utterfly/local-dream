@@ -1,0 +1,109 @@
+name: Layla sd.cpp Windows runtime
+
+# Builds Layla's stable-diffusion.cpp runtimes for Windows (layla/sdcpp-runtime): one library a
+# backend, each its own artifact, layla-sd-windows-x64-<backend>. Layla downloads the artifacts
+# of the commit it pins, signs the libraries and makes the Local Dream mini-app's Windows pack
+# of them (modules/local-dream/scripts/build-sd-windows-assets.ps1 in the Layla repository).
+
+on:
+  workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the compiler cache
+        type: boolean
+        default: false
+  push:
+    branches: [layla-build]
+    paths:
+      - '.github/workflows/layla-sd-windows-runtime.yml'
+      - '.github/actions/windows-setup-cuda/**'
+      - 'layla/sdcpp-runtime/*'
+      - 'layla/sdcpp-runtime/windows/**'
+      - 'app/src/main/cpp/include/GenerationProgress.h'
+      # The pinned stable-diffusion.cpp (a submodule: its path changes when the pin moves).
+      - 'app/src/main/cpp/3rdparty/stable-diffusion.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layla-sd-windows-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The toolkit lines of every GPU module of Layla (windows/CudaToolkits.props there): one
+  # cuBLAS/cudart set serves llama.cpp, ace-step and these runtimes.
+  CUDA12_VERSION: '12.9'
+  CUDA13_VERSION: '13.4'
+  VULKAN_VERSION: 1.4.357.0
+  SD_ROOT: app/src/main/cpp/3rdparty/stable-diffusion.cpp
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    name: Windows x64 / ${{ matrix.backend }}
+    runs-on: windows-2022
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, vulkan, cuda12, cuda13]
+    env:
+      USE_CCACHE: ${{ !inputs.cold }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Only what the runtime is built from: sd.cpp with its ggml and libwebp, and CUTLASS for CUDA.
+      - name: Check out stable-diffusion.cpp
+        run: |
+          git submodule update --init --depth 1 $env:SD_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $modules = @('ggml', 'thirdparty/libwebp')
+          if ('${{ matrix.backend }}'.StartsWith('cuda')) { $modules += 'thirdparty/cutlass' }
+          git -C $env:SD_ROOT submodule update --init --depth 1 @modules
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: ccache
+        if: env.USE_CCACHE == 'true'
+        uses: ggml-org/ccache-action@v1.2.24
+        with:
+          key: layla-sd-windows-runtime-${{ matrix.backend }}
+          variant: ccache
+          max-size: 2G
+          evict-old-files: job
+
+      - name: Install Ninja
+        run: choco install ninja -y --no-progress
+
+      - name: Install CUDA
+        if: startsWith(matrix.backend, 'cuda')
+        uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: ${{ matrix.backend == 'cuda12' && env.CUDA12_VERSION || env.CUDA13_VERSION }}
+          cuda_arch: x64
+
+      - name: Install Vulkan SDK
+        if: matrix.backend == 'vulkan'
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK.exe'
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe" -OutFile $installer
+          $process = Start-Process -FilePath $installer -ArgumentList '--accept-licenses --default-answer --confirm-command install' -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installation failed: $($process.ExitCode)" }
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
+
+      # Builds, checks the exported names, and loads the CPU runtime.
+      - name: Build and check the runtime
+        run: |
+          $options = @{ Backend = '${{ matrix.backend }}'; BuildRoot = 'build'; Ccache = $env:USE_CCACHE -eq 'true' }
+          ./layla/sdcpp-runtime/windows/build.ps1 @options
+
+      - name: Upload runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: layla-sd-windows-x64-${{ matrix.backend }}
+          path: build/package/
+          if-no-files-found: error
+          retention-days: 30

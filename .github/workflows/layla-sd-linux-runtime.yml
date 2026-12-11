@@ -16,7 +16,8 @@ on:
     branches: [layla-build]
     paths:
       - '.github/workflows/layla-sd-linux-runtime.yml'
-      - 'layla/sdcpp-runtime/**'
+      - 'layla/sdcpp-runtime/*'
+      - 'layla/sdcpp-runtime/linux/**'
       - 'app/src/main/cpp/include/GenerationProgress.h'
       # The pinned stable-diffusion.cpp (a submodule: its path changes when the pin moves).
       - 'app/src/main/cpp/3rdparty/stable-diffusion.cpp'
@@ -54,7 +55,6 @@ jobs:
           - backend: cuda13
             container: nvidia/cuda:13.4.3-devel-ubuntu24.04
     env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPILERCHECK: content
     steps:
@@ -70,6 +70,8 @@ jobs:
       - name: Check out stable-diffusion.cpp
         run: |
           git config --global --add safe.directory '*'
+          # In a container the workspace is not where the github context says: ask the shell.
+          echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
           git submodule update --init --depth 1 "$SD_ROOT"
           git -C "$SD_ROOT" submodule update --init --depth 1 ggml thirdparty/libwebp
           if [ "${{ startsWith(matrix.backend, 'cuda') }}" = true ]; then
@@ -93,6 +95,9 @@ jobs:
           tar -xJf /tmp/vulkan-sdk.tar.xz -C /opt/vulkan-sdk
           echo "VULKAN_SDK=/opt/vulkan-sdk/$VULKAN_VERSION/x86_64" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/vulkan-sdk/$VULKAN_VERSION/x86_64/lib" >> "$GITHUB_ENV"
+          # The SDK has glslc and the headers; the loader to link is the system's own, the one a
+          # user's machine has (the runtime needs libvulkan.so.1, whatever provides it).
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libvulkan-dev
 
       - name: Configure
         run: |
@@ -104,7 +109,7 @@ jobs:
               arguments="$arguments -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache -DSDCPP_NVCC_THREADS=2"
               ;;
             vulkan)
-              arguments="$arguments -DVulkan_INCLUDE_DIR=$VULKAN_SDK/include -DVulkan_LIBRARY=$VULKAN_SDK/lib/libvulkan.so"
+              arguments="$arguments -DVulkan_INCLUDE_DIR=$VULKAN_SDK/include -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so"
               arguments="$arguments -DVulkan_GLSLC_EXECUTABLE=$VULKAN_SDK/bin/glslc -DCMAKE_PREFIX_PATH=$VULKAN_SDK"
               ;;
           esac

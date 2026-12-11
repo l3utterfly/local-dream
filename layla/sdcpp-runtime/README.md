@@ -11,15 +11,18 @@ with sd.cpp and ggml inside and a small C ABI outside.
 | `SdCppMetalBudget.h` | The memory budget of the iOS Metal runtime |
 | `runtime.json.in` | The build facts written beside each runtime |
 | `linux/` | The Linux runtimes: `liblocaldream-sd-<backend>.so` |
+| `windows/` | The Windows runtimes: `localdream-sd-<backend>.dll`, and `build.ps1`, which builds and checks one |
 
 Who builds what:
 
-- **Linux** (`cpu`, `vulkan`, `cuda12`, `cuda13`): here, by
-  `.github/workflows/layla-sd-linux-runtime.yml`, one artifact a backend
-  (`layla-sd-linux-x64-<backend>`). Layla's `modules/local-dream/scripts/fetch-sd-linux-assets.py`
-  downloads the artifacts of the commit it pins into the Local Dream mini-app's Linux pack.
-- **Windows** (`localdream-sd-<backend>.dll`), **Android** (inside `libdit_engine.so`) and
-  **iOS** (`localdream_sd.framework`): by Layla's own recipes, from these sources.
+- **Linux and Windows** (`cpu`, `vulkan`, `cuda12`, `cuda13`): here, by
+  `.github/workflows/layla-sd-linux-runtime.yml` and `layla-sd-windows-runtime.yml`, one artifact
+  a backend (`layla-sd-<platform>-x64-<backend>`). Each job checks that the library exports its
+  entry point alone, and loads the CPU runtime. Layla downloads the artifacts of the commit it
+  pins into the Local Dream mini-app's packs (`modules/local-dream/scripts/sd_runtime_ci.py`
+  there), and signs the Windows libraries itself.
+- **Android** (inside `libdit_engine.so`) and **iOS** (`localdream_sd.framework`): by Layla's
+  own recipes, from these sources.
 
 The CUDA runtimes link cuBLAS and cudart as shared libraries and are published without them:
 Layla supplies those once for all of its GPU modules.
