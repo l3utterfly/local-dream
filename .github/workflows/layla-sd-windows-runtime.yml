@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       cold:
-        description: Ignore the compiler cache
+        description: Ignore the built runtimes and the compiler cache
         type: boolean
         default: false
   push:
@@ -56,8 +56,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A runtime is a function of the engine's sources, the pinned sd.cpp (whose commit pins its
+      # ggml) and the toolkit. A commit that leaves those alone takes the runtime the last build
+      # made, and compiles nothing: a CUDA runtime is hours of nvcc on a hosted runner.
+      - name: Describe the runtime's sources
+        id: sources
+        run: |
+          "sd=$(git rev-parse "HEAD:$env:SD_ROOT")" >> $env:GITHUB_OUTPUT
+          $toolkit = switch ('${{ matrix.backend }}') { 'cuda12' { $env:CUDA12_VERSION } 'cuda13' { $env:CUDA13_VERSION } 'vulkan' { $env:VULKAN_VERSION } default { 'none' } }
+          "toolkit=$toolkit" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the built runtime
+        id: runtime
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/package/${{ matrix.backend }}
+          key: layla-sd-windows-runtime-built-v1-${{ matrix.backend }}-${{ steps.sources.outputs.toolkit }}-${{ steps.sources.outputs.sd }}-${{ hashFiles('layla/sdcpp-runtime/*', 'layla/sdcpp-runtime/windows/**', '.github/actions/windows-setup-cuda/**', 'app/src/main/cpp/include/GenerationProgress.h') }}
+
       # Only what the runtime is built from: sd.cpp with its ggml and libwebp, and CUTLASS for CUDA.
       - name: Check out stable-diffusion.cpp
+        if: steps.runtime.outputs.cache-hit != 'true'
         run: |
           git submodule update --init --depth 1 $env:SD_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -68,10 +87,11 @@ jobs:
 
       # unzip first: the ccache action unpacks its download with it, and the runner has none.
       - name: Install Ninja and unzip
+        if: steps.runtime.outputs.cache-hit != 'true'
         run: choco install ninja unzip -y --no-progress
 
       - name: ccache
-        if: env.USE_CCACHE == 'true'
+        if: env.USE_CCACHE == 'true' && steps.runtime.outputs.cache-hit != 'true'
         uses: ggml-org/ccache-action@v1.2.24
         with:
           key: layla-sd-windows-runtime-${{ matrix.backend }}
@@ -80,14 +100,14 @@ jobs:
           evict-old-files: job
 
       - name: Install CUDA
-        if: startsWith(matrix.backend, 'cuda')
+        if: startsWith(matrix.backend, 'cuda') && steps.runtime.outputs.cache-hit != 'true'
         uses: ./.github/actions/windows-setup-cuda
         with:
           cuda_version: ${{ matrix.backend == 'cuda12' && env.CUDA12_VERSION || env.CUDA13_VERSION }}
           cuda_arch: x64
 
       - name: Install Vulkan SDK
-        if: matrix.backend == 'vulkan'
+        if: matrix.backend == 'vulkan' && steps.runtime.outputs.cache-hit != 'true'
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK.exe'
           Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe" -OutFile $installer
@@ -97,9 +117,17 @@ jobs:
 
       # Builds, checks the exported names, and loads the CPU runtime.
       - name: Build and check the runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
         run: |
           $options = @{ Backend = '${{ matrix.backend }}'; BuildRoot = 'build'; Ccache = $env:USE_CCACHE -eq 'true' }
           ./layla/sdcpp-runtime/windows/build.ps1 @options
+
+      - name: Save the built runtime
+        if: ${{ !inputs.cold && steps.runtime.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: build/package/${{ matrix.backend }}
+          key: ${{ steps.runtime.outputs.cache-primary-key }}
 
       - name: Upload runtime
         uses: actions/upload-artifact@v4
