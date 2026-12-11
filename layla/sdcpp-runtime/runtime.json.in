@@ -1,0 +1,10 @@
+{
+  "abi": 1,
+  "backend": "@SDCPP_BACKEND@",
+  "sdCommit": "@SDCPP_COMMIT@",
+  "ggmlCommit": "@SDCPP_GGML_COMMIT@",
+  "cudaToolkit": "@CUDAToolkit_VERSION@",
+  "cudaArchitectures": "@CMAKE_CUDA_ARCHITECTURES@",
+  "cpuBaseline": "x64",
+  "compiler": "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@"
+}

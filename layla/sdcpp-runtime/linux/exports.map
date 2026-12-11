@@ -1,0 +1,8 @@
+/* liblocaldream-sd-<backend>.so exports its entry point only. sd.cpp, ggml and the C++ runtime
+   pieces inside stay local, so they never clash with another runtime or with llama.cpp. */
+{
+  global:
+    localdream_sd_get_api;
+  local:
+    *;
+};

@@ -1,0 +1,148 @@
+name: Layla sd.cpp Linux runtime
+
+# Builds Layla's stable-diffusion.cpp runtimes for Linux (layla/sdcpp-runtime): one library a
+# backend, each its own artifact, layla-sd-linux-x64-<backend>. Layla downloads the artifacts of
+# the commit it pins into the Local Dream mini-app's Linux pack
+# (modules/local-dream/scripts/fetch-sd-linux-assets.py in the Layla repository).
+
+on:
+  workflow_dispatch:
+    inputs:
+      cold:
+        description: Ignore the compiler cache
+        type: boolean
+        default: false
+  push:
+    branches: [layla-build]
+    paths:
+      - '.github/workflows/layla-sd-linux-runtime.yml'
+      - 'layla/sdcpp-runtime/**'
+      - 'app/src/main/cpp/include/GenerationProgress.h'
+      # The pinned stable-diffusion.cpp (a submodule: its path changes when the pin moves).
+      - 'app/src/main/cpp/3rdparty/stable-diffusion.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: layla-sd-linux-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The toolkit lines of Layla's Windows runtimes (windows/CudaToolkits.props in Layla), so one
+  # cuBLAS/cudart line serves every GPU module on both systems.
+  VULKAN_VERSION: 1.4.357.0
+  SD_ROOT: app/src/main/cpp/3rdparty/stable-diffusion.cpp
+
+jobs:
+  build:
+    name: Linux x64 / ${{ matrix.backend }}
+    # The oldest system Layla for Linux runs on: its C library is the newest the runtimes may need.
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: cpu
+            container: ubuntu:24.04
+          - backend: vulkan
+            container: ubuntu:24.04
+          - backend: cuda12
+            container: nvidia/cuda:12.9.1-devel-ubuntu24.04
+          - backend: cuda13
+            container: nvidia/cuda:13.4.3-devel-ubuntu24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates ccache cmake curl git ninja-build xz-utils binutils
+
+      - uses: actions/checkout@v4
+
+      # Only what the runtime is built from: sd.cpp with its ggml and libwebp, and CUTLASS for CUDA.
+      - name: Check out stable-diffusion.cpp
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 "$SD_ROOT"
+          git -C "$SD_ROOT" submodule update --init --depth 1 ggml thirdparty/libwebp
+          if [ "${{ startsWith(matrix.backend, 'cuda') }}" = true ]; then
+            git -C "$SD_ROOT" submodule update --init --depth 1 thirdparty/cutlass
+          fi
+
+      - name: Restore compiler cache
+        if: ${{ !inputs.cold }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: layla-sd-linux-runtime-${{ matrix.backend }}-${{ github.sha }}
+          restore-keys: layla-sd-linux-runtime-${{ matrix.backend }}-
+
+      - name: Install Vulkan SDK
+        if: matrix.backend == 'vulkan'
+        run: |
+          curl -fsSL --retry 5 -o /tmp/vulkan-sdk.tar.xz \
+            "https://sdk.lunarg.com/sdk/download/$VULKAN_VERSION/linux/vulkansdk-linux-x86_64-$VULKAN_VERSION.tar.xz"
+          mkdir -p /opt/vulkan-sdk
+          tar -xJf /tmp/vulkan-sdk.tar.xz -C /opt/vulkan-sdk
+          echo "VULKAN_SDK=/opt/vulkan-sdk/$VULKAN_VERSION/x86_64" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/vulkan-sdk/$VULKAN_VERSION/x86_64/lib" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: |
+          arguments="-DCMAKE_BUILD_TYPE=Release -DSDCPP_BACKEND=${{ matrix.backend }} -DSDCPP_BUILD_PROBE=ON"
+          arguments="$arguments -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          case "${{ matrix.backend }}" in
+            cuda*)
+              arguments="$arguments -DCUDAToolkit_ROOT=/usr/local/cuda -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"
+              arguments="$arguments -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache -DSDCPP_NVCC_THREADS=2"
+              ;;
+            vulkan)
+              arguments="$arguments -DVulkan_INCLUDE_DIR=$VULKAN_SDK/include -DVulkan_LIBRARY=$VULKAN_SDK/lib/libvulkan.so"
+              arguments="$arguments -DVulkan_GLSLC_EXECUTABLE=$VULKAN_SDK/bin/glslc -DCMAKE_PREFIX_PATH=$VULKAN_SDK"
+              ;;
+          esac
+          cmake -S layla/sdcpp-runtime/linux -B build/${{ matrix.backend }} -G Ninja -Wno-dev $arguments
+
+      - name: Build
+        run: |
+          cmake --build build/${{ matrix.backend }} --target local_dream_sd_runtime sd-runtime-probe
+          cmake --install build/${{ matrix.backend }} --prefix build/package --component LocalDreamSdCpp
+          ccache --show-stats
+
+      # A runtime's sd.cpp and ggml are its own: nothing but the entry point may be exported.
+      - name: Check exported names
+        run: |
+          library="build/package/${{ matrix.backend }}/liblocaldream-sd-${{ matrix.backend }}.so"
+          exported="$(nm -D --defined-only "$library" | awk '$2 ~ /^[TDBR]$/ { print $3 }' | tr '\n' ' ')"
+          echo "exports: $exported"
+          [ "$exported" = "localdream_sd_get_api " ]
+          readelf -d "$library" | grep NEEDED
+          cat "build/package/${{ matrix.backend }}/runtime.json"
+
+      # The CPU runtime needs nothing of the machine and runs here. A GPU runtime needs its
+      # driver's libraries, which a runner does not have.
+      - name: Probe the CPU runtime
+        if: matrix.backend == 'cpu'
+        run: build/cpu/sd-runtime-probe "$PWD/build/package/cpu/liblocaldream-sd-cpu.so" cpu
+
+      - name: Upload runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: layla-sd-linux-x64-${{ matrix.backend }}
+          path: build/package/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Save compiler cache
+        if: ${{ always() && !inputs.cold }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: layla-sd-linux-runtime-${{ matrix.backend }}-${{ github.sha }}
