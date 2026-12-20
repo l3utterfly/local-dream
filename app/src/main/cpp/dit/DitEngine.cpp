@@ -127,7 +127,31 @@ struct dit_ctx {
 
 namespace {
 
+// Only retain fixed backend diagnostics. Other logs can include paths
+// and input text. Log callbacks can arrive from the prefetch worker.
+std::mutex g_error_mutex;
+std::string g_execution_error;
+
+void clear_execution_error() {
+  std::lock_guard<std::mutex> lock(g_error_mutex);
+  g_execution_error.clear();
+}
+
+std::string execution_error_or(const char *fallback) {
+  std::lock_guard<std::mutex> lock(g_error_mutex);
+  return g_execution_error.empty() ? fallback : g_execution_error;
+}
+
 void forward_log(enum sd_log_level_t level, const char *text, void *) {
+  if (level == SD_LOG_ERROR && text &&
+      (std::strstr(text, "HTP execution failed (") == text ||
+       std::strstr(text, "HTP session failed during kernel selection") == text)) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    const auto len = std::min<size_t>(std::strcspn(text, "\r\n"), 96);
+    g_execution_error.assign(text, len);
+    const auto origin = g_execution_error.find(" --- ");
+    if (origin != std::string::npos) g_execution_error.resize(origin);
+  }
   if (g_log_cb) g_log_cb(static_cast<int>(level), text ? text : "", g_log_user_data);
 }
 
@@ -245,10 +269,11 @@ dit_ctx *engine_create(const dit_ctx_params *params) {
   auto *ctx = new dit_ctx();
   ctx->kind = moss ? DIT_MODEL_MOSS : params->kind;
   sd_trace_stage("dit", "context-create.begin");
+  clear_execution_error();
   ctx->sd = new_sd_ctx(&sd_params);
   sd_trace_stage("dit", "context-create.end");
   if (!ctx->sd) {
-    g_create_error = "new_sd_ctx failed";
+    g_create_error = execution_error_or("new_sd_ctx failed");
     delete ctx;
     return nullptr;
   }
@@ -265,9 +290,9 @@ bool engine_generate(dit_ctx *ctx, const dit_gen_params *params, dit_progress_cb
                      dit_preview_cb preview, void *user_data, uint8_t **out_pixels,
                      int *out_width, int *out_height, int *out_channels) {
   if (!ctx || !ctx->sd || !params || !out_pixels || !out_channels) return false;
-  ctx->last_error.clear();
-
   std::lock_guard<std::mutex> lock(g_gen_mutex);
+  ctx->last_error.clear();
+  clear_execution_error();
 
   sd_img_gen_params_t gen;
   sd_img_gen_params_init(&gen);
@@ -380,7 +405,7 @@ bool engine_generate(dit_ctx *ctx, const dit_gen_params *params, dit_progress_cb
   if (cancelled) sd_cancel_generation(ctx->sd, SD_CANCEL_RESET);
 
   if (!ok || !result || result->count < 1 || !result->items || !result->items[0].image.data) {
-    ctx->last_error = cancelled ? "cancelled" : "generate_image failed";
+    ctx->last_error = cancelled ? "cancelled" : execution_error_or("generate_image failed");
     free_sd_image_generation_result(result);
     return false;
   }

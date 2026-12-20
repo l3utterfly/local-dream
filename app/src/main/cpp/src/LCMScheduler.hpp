@@ -71,10 +71,20 @@ class LCMScheduler : public Scheduler {
     timesteps_ = xt::adapt(timesteps_vec);
   }
 
+  void set_trailing(bool on) { trailing_ = on; }
+
   void set_timesteps(int num_inference_steps) override {
     if (num_inference_steps > num_train_timesteps_) {
       throw std::runtime_error(
           "num_inference_steps cannot be larger than num_train_timesteps");
+    }
+    if (trailing_) {
+      num_inference_steps_ = num_inference_steps;
+      auto timesteps = trailing_timesteps(num_train_timesteps_, num_inference_steps);
+      timesteps_ = xt::adapt(timesteps);
+      step_index_ = std::nullopt;
+      begin_index_ = std::nullopt;
+      return;
     }
     if (num_inference_steps > original_inference_steps_) {
       throw std::runtime_error(
@@ -238,6 +248,7 @@ class LCMScheduler : public Scheduler {
   float timestep_scaling_;
   bool set_alpha_to_one_;
   bool rescale_betas_zero_snr_;
+  bool trailing_ = false;
 
   xt::xarray<float> betas_;
   xt::xarray<float> alphas_;

@@ -2,9 +2,34 @@
 #ifndef SCHEDULER_HPP
 #define SCHEDULER_HPP
 
+#include <cmath>
+#include <vector>
 #include <optional>
 #include <string>
 #include <xtensor/xarray.hpp>
+
+// Nightmare Mobile backend 060. Match the effective delta of numpy.arange
+// and its ties-to-even rounding. Keep the product separate to avoid a fused
+// multiply-add changing a tie on arm64. Four SDXL steps start at 999.
+inline double round_half_even(double v) {
+  const double f = std::floor(v);
+  const double d = v - f;
+  if (d > 0.5) return f + 1.0;
+  if (d < 0.5) return f;
+  return std::fmod(f, 2.0) == 0.0 ? f : f + 1.0;
+}
+
+inline std::vector<float> trailing_timesteps(int num_train_timesteps, int n) {
+  if (n <= 0) return {};
+  std::vector<float> out(n);
+  const double start = double(num_train_timesteps);
+  const double delta = (start - start / double(n)) - start;
+  for (int i = 0; i < n; ++i) {
+    volatile double step = double(i) * delta;
+    out[i] = float(round_half_even(start + step) - 1.0);
+  }
+  return out;
+}
 
 class Scheduler {
  public:

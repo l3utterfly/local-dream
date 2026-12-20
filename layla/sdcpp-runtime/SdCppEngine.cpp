@@ -545,7 +545,12 @@ struct CallbackScope {
   static void log(sd_log_level_t level, const char* message, void* data) noexcept {
     auto* scope = static_cast<CallbackScope*>(data);
     protect(scope, [&] {
-      if (level == SD_LOG_ERROR) { std::lock_guard<std::mutex> guard(scope->mutex); scope->last_error = message ? message : ""; }
+      if (level == SD_LOG_ERROR && message) {
+        std::lock_guard<std::mutex> guard(scope->mutex);
+        // Preserve an actionable HTP error across generic graph failure logs.
+        if (scope->last_error.rfind("HTP ", 0) != 0 || std::string(message).rfind("HTP ", 0) == 0)
+          scope->last_error = message;
+      }
       if (level >= scope->log_level) {
         static const char* names[] = {"debug", "verbose", "info", "warn", "error"};
         scope->emit({{"type", "log"}, {"level", names[static_cast<int>(level)]}, {"message", message ? message : ""}});

@@ -146,10 +146,12 @@ inline std::unique_ptr<Scheduler> createScheduler(
         1000, 0.00085f, 0.012f, "scaled_linear", "epsilon", timestep_spacing, 0,
         false, use_karras);
   }
-  if (scheduler_type == "lcm") {
-    return std::make_unique<LCMScheduler>(1000, 0.00085f, 0.012f,
-                                          "scaled_linear", "epsilon", 50, 10.0f,
-                                          true, false);
+  if (scheduler_type == "lcm" || scheduler_type == "lcm_trailing") {
+    auto lcm = std::make_unique<LCMScheduler>(1000, 0.00085f, 0.012f,
+                                              "scaled_linear", "epsilon", 50,
+                                              10.0f, true, false);
+    lcm->set_trailing(scheduler_type == "lcm_trailing");
+    return lcm;
   }
   if (scheduler_type == "dpm_sde" || scheduler_type == "dpm_sde_karras") {
     bool use_karras = (scheduler_type == "dpm_sde_karras");
@@ -1113,7 +1115,7 @@ inline GenerationResult Pipeline::generate(
       xt::xarray<float> latents_scaled =
           scheduler->scale_model_input(latents, current_ts);
 
-      const bool skip_uncond = canSkipUncond() && (req.cfg == 1.0f);
+      const bool skip_uncond = canSkipUncond() && std::fabs(req.cfg - 1.0f) < 1e-3f;
 
       xt::xarray<float> noise_pred;
       if (unet_tiled) {

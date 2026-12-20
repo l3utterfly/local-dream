@@ -1,0 +1,15 @@
+Android sampling and runtime changes adapted from Nightmare Mobile
+Copyright (c) 2026 Abraham Paul Jaison
+
+https://github.com/AbrahamPaulJ/nightmare-mobile/tree/4f93efc1875da60e206b541141cb070bc98c7847/backend-patches/dit
+
+Adapted trailing timestep selection, LCM scheduling and guidance (060)
+to the local scheduler interfaces. Kernel and model graph credits are in
+app/src/main/cpp/3rdparty/stable-diffusion.cpp/NOTICE.dit-kernels and
+its ggml/NOTICE.dit-kernels.
+
+Upstream publishes its contributions under CC BY-NC 4.0.
+https://creativecommons.org/licenses/by-nc/4.0/
+https://github.com/AbrahamPaulJ/nightmare-mobile/blob/4f93efc1875da60e206b541141cb070bc98c7847/NOTICE
+Separate permissions from the author are independent of this notice.
+Pre-existing code retains its own copyright and license.
