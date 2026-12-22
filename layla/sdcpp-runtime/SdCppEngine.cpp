@@ -22,6 +22,8 @@
 // links sd.cpp statically, so the internal hook is reachable; it tells sampling
 // progress apart from VAE tiles and weight loading on the shared callback.
 void sd_set_sampling_callback(void (*callback)(bool, void*), void* data);
+// True while the progress callback counts loaded tensors.
+bool sd_progress_counts_tensors();
 
 namespace localdream::sdcpp {
 using Json = nlohmann::json;
@@ -569,8 +571,9 @@ struct CallbackScope {
       }
       if (!scope->sampling) return scope->emit_progress(tracker->auxiliary(step, steps), time);
       // The sampler opens each pass with (0, steps). Weights streamed lazily
-      // during sampling report tensor counts through the same callback; only
-      // counters matching the pass total move the bar.
+      // during sampling report tensor counts through the same callback; a
+      // load of exactly `steps` tensors would pass for a finished pass.
+      if (sd_progress_counts_tensors()) return;
       if (scope->pass_pending && step == 0 && steps > 0) {
         scope->pass_pending = false; scope->pass_total = steps;
         return scope->emit_progress(tracker->begin_pass(steps), time);

@@ -165,19 +165,25 @@ void forward_progress(int step, int steps, float time, void *) {
   // client can cancel a long VAE encode/decode or lazy parameter load, but do
   // not let those unrelated counters drive the UI progress bar.
   const int routed_steps =
-      g_active.sampling && steps == g_active.sampling_steps ? steps : 0;
+      g_active.sampling && steps == g_active.sampling_steps && !sd_progress_counts_tensors() ? steps : 0;
   if (routed_steps > 0) {
     sd_trace_stage("dit", ("sampling-progress.begin step=" + std::to_string(step)).c_str());
   }
   if (!g_active.progress(step, routed_steps, time, g_active.user_data)) {
-    // The callback asked to stop. sd_cancel_generation only takes effect at
-    // the next step boundary, so record it for the generate() return path.
+    // The callback asked to stop. sd_cancel_generation takes effect at the next
+    // op batch, graph segment or tile, so record it for the generate() return path.
     g_active.cancelled = true;
     if (g_active.ctx && g_active.ctx->sd) sd_cancel_generation(g_active.ctx->sd, SD_CANCEL_ALL);
   }
   if (routed_steps > 0) {
     sd_trace_stage("dit", ("sampling-progress.end step=" + std::to_string(step)).c_str());
   }
+}
+
+// Between op batches, graph segments and VAE tiles. A zero total repeats the current progress to
+// the client, which is how the core notices that it has hung up.
+void poll_cancel(void *) {
+  if (!g_active.cancelled) forward_progress(0, 0, 0.0f, nullptr);
 }
 
 void forward_preview(int step, int frame_count, sd_image_t *frames, bool, void *) {
@@ -384,6 +390,7 @@ bool engine_generate(dit_ctx *ctx, const dit_gen_params *params, dit_progress_cb
                               sampling_steps};
   sd_set_sampling_callback(forward_sampling, nullptr);
   sd_set_progress_callback(progress ? forward_progress : nullptr, nullptr);
+  sd_set_cancel_poll_callback(progress ? poll_cancel : nullptr, nullptr);
   if (preview && ctx->preview_interval > 0) {
     sd_set_preview_callback(forward_preview, PREVIEW_PROJ, ctx->preview_interval,
                             /*denoised=*/true, /*noisy=*/false, nullptr);
@@ -397,6 +404,7 @@ bool engine_generate(dit_ctx *ctx, const dit_gen_params *params, dit_progress_cb
   sd_trace_stage("dit", ok ? "generate-image.end" : "generate-image.failed");
 
   sd_set_progress_callback(nullptr, nullptr);
+  sd_set_cancel_poll_callback(nullptr, nullptr);
   sd_set_sampling_callback(nullptr, nullptr);
   sd_set_preview_callback(nullptr, PREVIEW_NONE, 0, false, false, nullptr);
   const bool cancelled = g_active.cancelled;
