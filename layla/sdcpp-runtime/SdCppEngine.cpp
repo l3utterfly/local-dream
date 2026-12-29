@@ -825,6 +825,22 @@ std::string Engine::invoke(const std::string& operation, const std::string& hand
     video.circular_x = request.params.circular_x; video.circular_y = request.params.circular_y;
     video.image_preprocess = request.params.image_preprocess;
     video.ref_image_args = request.params.ref_image_args;
+    // MiniMax-H3 clip continuation: the engine leaves this clip's last latents in one file and starts from another's.
+    const auto keep_latents = text(j, "keepLatentsPath"), continue_latents = text(j, "continueLatentsPath");
+    if (!keep_latents.empty()) {
+      require(keep_latents != continue_latents, "keepLatentsPath needs a file of its own");
+      // The engine does not fail a finished clip over this file, so an older one must not stand in for it.
+      std::error_code ignored; fs::remove(absolute_path(keep_latents), ignored);
+      video.keep_latents_path = keep_latents.c_str();
+    }
+    if (!continue_latents.empty()) {
+      require(fs::is_regular_file(absolute_path(continue_latents)), "continueLatentsPath is not a file: " + continue_latents);
+      video.continue_frames = integer(j, "continueFrames", 5);
+      require(video.continue_frames == 5 || video.continue_frames == 22, "continueFrames must be 5 or 22");
+      require(video.continue_frames < video.video_frames, "A clip must be longer than the frames it continues from");
+      require(!video.init_image.data && !video.end_image.data, "A clip that continues from latents takes no start or end image");
+      video.continue_latents_path = continue_latents.c_str();
+    }
     std::deque<SDAudioOwner> audio_owners;
     auto load_audio = [&](const std::string& path) -> sd_audio_t {
       require(fs::is_regular_file(absolute_path(path)), "Audio file does not exist");
@@ -870,6 +886,7 @@ std::string Engine::invoke(const std::string& operation, const std::string& hand
       require(write_wav_to_file(path.u8string(), audio->data, audio->sample_count, audio->channels, audio->sample_rate), "Cannot write output WAV");
       result["audioPath"] = path.u8string();
     }
+    if (!keep_latents.empty() && fs::is_regular_file(absolute_path(keep_latents))) result["latentsPath"] = keep_latents;
     result["durationMs"] = elapsed(start); return result.dump();
   }
   callbacks.check(success || model->cancelled(), "Image generation failed");
